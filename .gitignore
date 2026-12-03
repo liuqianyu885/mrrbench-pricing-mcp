@@ -1,0 +1,3 @@
+# Python bytecode and cache directories
+__pycache__/
+*.py[co]
