@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
+from unittest.mock import patch
 import json
 import os
 import sys
@@ -15,6 +17,36 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pricing_mcp as m  # noqa: E402
+
+
+def rpc(mod, method, args=None):
+    handler = object.__new__(mod.H)
+    handler.path = '/mcp'
+    params = {'name': 'price_changes', 'arguments': args or {}} if method == 'tools/call' else {}
+    payload = json.dumps(dict(jsonrpc='2.0', id=1, method=method, params=params)).encode()
+    handler.headers = {'Content-Length': str(len(payload)), 'X-Real-IP': '127.0.0.1'}
+    handler.rfile = io.BytesIO(payload)
+    result = []
+    handler._send = lambda doc, code=200, headers=None: result.append((code, doc))
+    handler.do_POST()
+    (code, doc), = result
+    assert code == 200 and doc['id'] == 1
+    return doc
+
+class ChangeAvailability(unittest.TestCase):
+    def test_missing_or_invalid_feed_is_not_a_confirmed_empty_result(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'TOKEN', ''), \
+                patch.object(m, 'USAGE', Path(tmp) / 'usage'), patch.object(m, '_cache', {}), \
+                patch.object(m, 'CHANGES', Path(tmp) / 'changes'):
+            feed = m.CHANGES
+            for data in (None, 'broken', '{}'):
+                if data is not None:
+                    feed.write_text(data)
+                with self.subTest(data=data):
+                    self.assertEqual(rpc(m, 'tools/call').get('error', {}).get('code'), -32003)
+            feed.write_text('{"confirmed":false}')
+            result = rpc(m, 'tools/call')['result']['content'][0]['text']
+            self.assertEqual(json.loads(result)['count'], 0)
 
 
 class GuardTest(unittest.TestCase):
