@@ -34,32 +34,19 @@ def rpc(mod, method, args=None):
     return doc
 
 class ChangeAvailability(unittest.TestCase):
-    def test_missing_or_invalid_feed_is_not_a_confirmed_empty_result(self):
+    def test_missing_pins_never_read_legacy_files(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'TOKEN', ''), \
-                patch.object(m, 'USAGE', Path(tmp) / 'usage'), patch.object(m, '_cache', {}), \
-                patch.object(m, 'CHANGES', Path(tmp) / 'changes'):
-            feed = m.CHANGES
-            for data in (None, 'broken', '{}'):
-                if data is not None:
-                    feed.write_text(data)
-                with self.subTest(data=data):
-                    self.assertEqual(rpc(m, 'tools/call').get('error', {}).get('code'), -32003)
-            feed.write_bytes(b'')
-            self.assertEqual(json.loads(rpc(m, 'tools/call')['result']['content'][0]['text'])['count'], 0)
-            feed.write_text('{"confirmed":false}')
-            result = rpc(m, 'tools/call')['result']['content'][0]['text']
-            self.assertEqual(json.loads(result)['count'], 0)
-
-
-    def test_validation_does_not_rewrite_price_payload(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'CHANGES', Path(tmp) / 'changes'), \
-                patch.object(m, 'USAGE', Path(tmp) / 'usage'), patch.object(m, 'TOKEN', ''):
-            event = {'confirmed': True, 'domain': 'demo.invalid', 'changed_on': '2025-01-01',
-                     'from': '5', 'to': '5.0', 'kind': 'price', 'pct': 0}
-            m.CHANGES.write_text(json.dumps(event))
-            result = rpc(m, 'tools/call', {'since': '2024-01-01'})['result']['content'][0]['text']
-            row, = json.loads(result)['changes']
-            self.assertEqual((row['from_usd'], row['to_usd'], row['kind'], row['pct']), ('5', '5.0', 'price', 0))
+                patch.object(m, 'USAGE', Path(tmp) / 'usage'), patch.dict(os.environ, {}, clear=True):
+            gate = Path(tmp) / 'gate'
+            changes = Path(tmp) / 'changes'
+            event = {'domain': 'demo.invalid', 'changed_on': dt.date.today().isoformat(),
+                     'from': 5, 'to': 10}
+            gate.write_text(json.dumps({'strict_live': [event]}))
+            changes.write_text(json.dumps(dict(event, confirmed=True, kind='price')))
+            with (patch.object(m, 'PUBLISH_GATE', gate, create=True),
+                  patch.object(m, 'CHANGES', changes, create=True),
+                  patch.object(m, 'L2_FILE', Path(tmp) / 'l2', create=True)):
+                self.assertEqual(rpc(m, 'tools/call').get('error', {}).get('code'), -32003)
 
 
 class GuardTest(unittest.TestCase):
