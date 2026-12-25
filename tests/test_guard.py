@@ -44,6 +44,8 @@ class ChangeAvailability(unittest.TestCase):
                     feed.write_text(data)
                 with self.subTest(data=data):
                     self.assertEqual(rpc(m, 'tools/call').get('error', {}).get('code'), -32003)
+            feed.write_bytes(b'')
+            self.assertEqual(json.loads(rpc(m, 'tools/call')['result']['content'][0]['text'])['count'], 0)
             feed.write_text('{"confirmed":false}')
             result = rpc(m, 'tools/call')['result']['content'][0]['text']
             self.assertEqual(json.loads(result)['count'], 0)

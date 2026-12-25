@@ -226,8 +226,6 @@ class ChangesUnavailable(Exception):
 def _change_feed():
     try:
         rows = [json.loads(line) for line in CHANGES.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if not rows:
-            raise ValueError
         for row in rows:
             if not isinstance(row, dict) or type(row.get("confirmed")) is not bool:
                 raise ValueError
@@ -247,6 +245,9 @@ def _validate_change(row):
         raise ValueError
     for field in ("from", "to"):
         value = row[field]
+        if isinstance(value, str):
+            value = float(value)
+            row[field] = value
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError
 
