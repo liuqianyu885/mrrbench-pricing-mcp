@@ -51,6 +51,17 @@ class ChangeAvailability(unittest.TestCase):
             self.assertEqual(json.loads(result)['count'], 0)
 
 
+    def test_validation_does_not_rewrite_price_payload(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'CHANGES', Path(tmp) / 'changes'), \
+                patch.object(m, 'USAGE', Path(tmp) / 'usage'), patch.object(m, 'TOKEN', ''):
+            event = {'confirmed': True, 'domain': 'demo.invalid', 'changed_on': '2025-01-01',
+                     'from': '5', 'to': '5.0', 'kind': 'price', 'pct': 0}
+            m.CHANGES.write_text(json.dumps(event))
+            result = rpc(m, 'tools/call', {'since': '2024-01-01'})['result']['content'][0]['text']
+            row, = json.loads(result)['changes']
+            self.assertEqual((row['from_usd'], row['to_usd'], row['kind'], row['pct']), ('5', '5.0', 'price', 0))
+
+
 class GuardTest(unittest.TestCase):
     def setUp(self):
         self._usage = m.USAGE

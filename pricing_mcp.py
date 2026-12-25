@@ -247,7 +247,6 @@ def _validate_change(row):
         value = row[field]
         if isinstance(value, str):
             value = float(value)
-            row[field] = value
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError
 
