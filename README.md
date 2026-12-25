@@ -4,7 +4,7 @@
 [![MRR Bench MCP connector](https://glama.ai/mcp/connectors/io.github.liuqianyu885/mrrbench-pricing/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.liuqianyu885/mrrbench-pricing)
 
 An MCP server that answers **"what does this SaaS tool cost?"** and **"did the price
-change?"** from a verified pricing index. Single file, standard library only, JSON-RPC
+change?"** from a verified pricing index. Standard library only, JSON-RPC
 2.0 over HTTP `POST /mcp` — the minimal subset of Streamable HTTP that MCP clients use.
 
 Hosted instance: `https://mrrbench.com/mcp` — no key, read-only.
@@ -38,7 +38,7 @@ curl -s https://mrrbench.com/mcp -H 'Content-Type: application/json' \
 |---|---|---|
 | `search_tools` | "Is there a tool for X?" | substring match on name/domain/category, ≥2 chars, ≤20 rows |
 | `get_pricing` | "What does X charge?" | every tier with the **verbatim pricing-page text** and the date it was checked |
-| `price_changes` | "Did X raise its price?" | one plan read on two dates; `kind: renamed` rows carry `pct: null` |
+| `price_changes` | "Did X raise its price?" | admitted live monthly USD changes from a pinned formal build export; no legacy/sample fallback |
 | `stack_cost` | "What would these cost together?" | cheapest monthly plan per tool; annual reported as the printed total, never ÷12 |
 
 Design rules the code enforces, not just documents:
@@ -52,7 +52,7 @@ Design rules the code enforces, not just documents:
 
 | Env | Default | Meaning |
 |---|---|---|
-| `MRR_MCP_DATA` | `./sample_data` | directory holding `tools.json`, `verified_plans.json`, `plan_price_changes.jsonl` |
+| `MRR_MCP_DATA` | `./sample_data` | directory holding `tools.json` and `verified_plans.json` |
 | `MRR_MCP_USAGE` | `$MRR_MCP_DATA/mcp_usage.jsonl` | one JSON line per tool call |
 | `MRR_MCP_TOKEN` | empty | set it and clients must send `Authorization: Bearer <token>` |
 | `MRR_MCP_MAX_SEARCH` | `20` | max rows returned by `search_tools` |
@@ -62,6 +62,26 @@ Design rules the code enforces, not just documents:
 The three anti-scrape guards exist because a substring search over an index is enumerable:
 an empty query that returns a page of results lets a scraper walk the whole set. Queries
 shorter than two characters are refused outright.
+
+### Formal price-change handoff
+
+Both MCP servers require the same four settings for `price_changes`:
+
+| Env | Value |
+|---|---|
+| `MRR_MCP_CHANGE_BUILD` | Absolute path to `build_manifest.json` from the selected formal build |
+| `MRR_MCP_CHANGE_BUILD_SHA256` | Its `FORMAL_BUILD_MANIFEST_SHA256` from the trusted, successful build invocation |
+| `MRR_MCP_CHANGE_EXPORT` | Absolute path to the separate private `<site-output>.mcp-changes.json` |
+| `MRR_MCP_CHANGE_EXPORT_SHA256` | Its `FORMAL_MCP_CHANGE_EXPORT_SHA256` from that same invocation |
+
+Keep the pair in a trusted private location and mount it read-only for the service
+if using a container. Do not derive the expected pins from the supplied files.
+Do not put the export in Site, `.build`, or Runtime Search. Its bytes bind the
+exact build manifest, and both digests must independently match the handoff.
+Missing, expired, malformed, or mismatched inputs return `-32003`, even with no
+settings at all. Only a valid, complete export can return `count=0` for a query.
+Historical, unverified, and renamed-plan rows are not served. `get_pricing` and
+the other tools still use their existing inputs, including the fictional quick start.
 
 ## Data formats
 
@@ -74,10 +94,6 @@ shorter than two characters are refused outright.
 {"example-analytics.io": {"url": "…/pricing", "checked": "2026-11-02", "confidence": "high",
   "plans": [{"plan": "Starter", "price": 29.0, "billing": "monthly", "period": "month",
              "evidence": "Starter $29 per month, billed monthly."}]}}
-
-// plan_price_changes.jsonl — one row per plan read on two dates
-{"domain": "…", "plan": "Starter", "changed_on": "2026-11-06", "from": 19.0, "to": 29.0,
- "pct": 52.6, "confirmed": true, "kind": "price"}
 ```
 
 `sample_data/` is **fictional**: invented domains, invented prices, shaped like the real

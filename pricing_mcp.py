@@ -27,10 +27,15 @@ import os
 import threading
 import time
 import sys
-from datetime import date, timedelta
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from .mcp_move_contract import ChangesUnavailable, PROPERTIES, query as query_changes
+else:
+    from mcp_move_contract import ChangesUnavailable, PROPERTIES, query as query_changes
 
 BASE_URL = os.environ.get("MRR_MCP_BASE_URL", "https://mrrbench.com").rstrip("/")
 # Data dir is configurable: this repo only ships sample_data (fake rows).
@@ -38,7 +43,6 @@ DATA_DIR = Path(os.environ.get("MRR_MCP_DATA",
                                Path(__file__).resolve().parent / "sample_data"))
 TOOLS = DATA_DIR / "tools.json"
 PLANS = DATA_DIR / "verified_plans.json"
-CHANGES = DATA_DIR / "plan_price_changes.jsonl"
 USAGE = Path(os.environ.get("MRR_MCP_USAGE", DATA_DIR / "mcp_usage.jsonl"))
 TOKEN = os.environ.get("MRR_MCP_TOKEN", "").strip()   # empty = public; set = require Bearer
 
@@ -190,18 +194,10 @@ SCHEMAS = [
     },
     {
         "name": "price_changes",
-        "description": ("Price changes read from public pricing pages and matched on domain, plan name, billing "
-                        "period and billing mode. A row is one plan read on two dates. Rows with kind \"renamed\" "
-                        "record a plan name change, not a price change: their price fields are equal and pct is null. "
-                        "Prices are in USD as published; each row carries the billing mode it was read in."),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "domain": {"type": "string", "description": "Optional: limit to one tool"},
-                "since": {"type": "string", "description": "Optional YYYY-MM-DD; defaults to last 90 days"},
-                "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 200},
-            },
-        },
+        "description": "Admitted live monthly USD price changes from the pinned formal build export only.",
+        "annotations": {"title": "Price changes", "readOnlyHint": True,
+                        "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "inputSchema": {"type": "object", "properties": PROPERTIES, "additionalProperties": False},
     },
     {
         "name": "stack_cost",
@@ -217,38 +213,6 @@ SCHEMAS = [
         },
     },
 ]
-
-
-class ChangesUnavailable(Exception):
-    """A missing or malformed input is not evidence of zero changes."""
-
-
-def _change_feed():
-    try:
-        rows = [json.loads(line) for line in CHANGES.read_text(encoding="utf-8").splitlines() if line.strip()]
-        for row in rows:
-            if not isinstance(row, dict) or type(row.get("confirmed")) is not bool:
-                raise ValueError
-            if row["confirmed"]:
-                _validate_change(row)
-        return rows
-    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
-        raise ChangesUnavailable from None
-
-
-def _validate_change(row):
-    import math
-    if not isinstance(row["domain"], str) or not row["domain"].strip():
-        raise ValueError
-    day = row["changed_on"]
-    if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
-        raise ValueError
-    for field in ("from", "to"):
-        value = row[field]
-        if isinstance(value, str):
-            value = float(value)
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-            raise ValueError
 
 
 def call(name: str, args: dict) -> dict:
@@ -285,35 +249,7 @@ def call(name: str, args: dict) -> dict:
                 "plans": plans}
 
     if name == "price_changes":
-        dom = (args.get("domain") or "").strip().lower()
-        since = args.get("since") or (date.today() - timedelta(days=90)).isoformat()
-        limit = min(int(args.get("limit") or 50), 200)
-        rows = []
-        for c in _change_feed():
-            if not c.get("confirmed"):
-                continue
-            if (c.get("changed_on") or "") < since:
-                continue
-            if dom and c.get("domain") != dom:
-                continue
-            if c.get("price_kind") in ("promo", "usage"):
-                continue
-            # A renamed plan is not a price change, but it is not noise either:
-            # the tier someone subscribed to last month no longer exists. Keep the row,
-            # set pct to null (0 would read as "price unchanged"), and mark it renamed.
-            _renamed = c.get("kind") == "renamed" or c.get("from") == c.get("to")
-            rows.append({"domain": c["domain"], "plan": c.get("plan"),
-                         "from_usd": c.get("from"), "to_usd": c.get("to"),
-                         "pct": None if _renamed else c.get("pct"),
-                         "kind": "renamed" if _renamed else "price",
-                         "renamed_from": c.get("renamed_from") or None,
-                         "date": c.get("changed_on"),
-                         "period": c.get("period") or None,
-                         "billing": c.get("billing")})
-            if len(rows) >= limit:
-                break
-        rows.sort(key=lambda r: r["date"] or "", reverse=True)
-        return {"count": len(rows), "since": since, "changes": rows}
+        return query_changes(args)
 
     if name == "stack_cost":
         # Annual totals are not divided by 12: a derived "monthly" figure is not a bill
