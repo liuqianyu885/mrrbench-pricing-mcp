@@ -97,25 +97,13 @@ def log_usage(tool: str, args: dict, ms: int, ip: str) -> None:
         pass
 
 
-def _load(path: Path, jsonl: bool = False) -> Any:
+def _load(path: Path) -> Any:
     key = str(path)
     mtime = path.stat().st_mtime if path.exists() else 0
     hit = _cache.get(key)
     if hit and hit[0] == mtime:
         return hit[1]
-    if not path.exists():
-        obj = [] if jsonl else {}
-    elif jsonl:
-        obj = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                try:
-                    obj.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-    else:
-        obj = json.loads(path.read_text(encoding="utf-8"))
+    obj = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     _cache[key] = (mtime, obj)
     return obj
 
@@ -231,6 +219,38 @@ SCHEMAS = [
 ]
 
 
+class ChangesUnavailable(Exception):
+    """A missing or malformed input is not evidence of zero changes."""
+
+
+def _change_feed():
+    try:
+        rows = [json.loads(line) for line in CHANGES.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("confirmed")) is not bool:
+                raise ValueError
+            if row["confirmed"]:
+                _validate_change(row)
+        return rows
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise ChangesUnavailable from None
+
+
+def _validate_change(row):
+    import math
+    if not isinstance(row["domain"], str) or not row["domain"].strip():
+        raise ValueError
+    day = row["changed_on"]
+    if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+        raise ValueError
+    for field in ("from", "to"):
+        value = row[field]
+        if isinstance(value, str):
+            value = float(value)
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError
+
+
 def call(name: str, args: dict) -> dict:
     if name == "search_tools":
         q = (args.get("query") or "").strip().lower()
@@ -269,7 +289,7 @@ def call(name: str, args: dict) -> dict:
         since = args.get("since") or (date.today() - timedelta(days=90)).isoformat()
         limit = min(int(args.get("limit") or 50), 200)
         rows = []
-        for c in _load(CHANGES, jsonl=True):
+        for c in _change_feed():
             if not c.get("confirmed"):
                 continue
             if (c.get("changed_on") or "") < since:
@@ -396,6 +416,10 @@ class H(BaseHTTPRequestHandler):
                 self._send({"jsonrpc": "2.0", "id": rid,
                             "error": {"code": -32601, "message": f"unknown method {method}"}}, 200)
                 return
+        except ChangesUnavailable:
+            self._send({"jsonrpc": "2.0", "id": rid,
+                        "error": {"code": -32003, "message": "Price change data unavailable"}}, 200)
+            return
         except ValueError as e:
             self._send({"jsonrpc": "2.0", "id": rid,
                         "error": {"code": -32602, "message": str(e)}}, 200)
