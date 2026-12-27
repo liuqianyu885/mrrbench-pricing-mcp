@@ -115,6 +115,29 @@ class GuardTest(unittest.TestCase):
 
 
 class DataRulesTest(unittest.TestCase):
+    def test_one_time_stack(self):
+        once = dict(plan="License", price=9.9, currency="USD", period="one-time", billing="annual")
+        monthly = dict(plan="Team", price=49, currency="USD", period="month", billing="monthly")
+        annual = dict(plan="Annual", price=99, currency="USD", period="year", billing="annual")
+        data = {
+            "once.test": {"plans": [dict(once, price=0), dict(once, price=49), once]},
+            "mo.test": {"plans": [once, monthly]},
+            "yr.test": {"plans": [annual, once]},
+            "kind.test": {"plans": [dict(monthly, price_kind="once")]},
+            "bad.test": {"plans": [dict(once, currency="EUR"), dict(once, price=True),
+                                   dict(once, price=float("inf")), dict(once, currency=None)]},
+        }
+        with patch.object(m, "_load", return_value=data):
+            result = m.call("stack_cost", {"domains": list(data) + ["unknown.test"]})
+            self.assertEqual(result["no_price_on_record"], ["bad.test", "unknown.test"])
+            self.assertEqual(result["monthly_usd"], 49)
+            self.assertEqual(result["annual_usd_published"], 99)
+            self.assertEqual(result["one_time_usd"], 58.9)
+            self.assertEqual(result["billing_fields"]["one_time_usd"], "one_time")
+            self.assertEqual(result["tools"][0], dict(domain="once.test", plan="License",
+                                                       billing="one_time", one_time=9.9))
+            self.assertEqual(m.call("get_pricing", {"domain": "once.test"})["plans"][1]["billing"], "one_time")
+
     def test_annual_is_never_divided(self):
         out = m.call("stack_cost", {"domains": ["samplecrm.com"]})
         self.assertEqual(out["annual_usd_published"], 0, "annual-only plans must not enter the monthly sum")

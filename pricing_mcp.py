@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import math
 import json
 import os
 import threading
@@ -118,13 +119,20 @@ def _plans_for(domain: str) -> list[dict]:
     out = []
     for p in rec.get("plans") or []:
         price = p.get("price")
-        if not isinstance(price, (int, float)):
+        if type(price) not in (int, float) or not math.isfinite(price):
             continue
+        period, billing = p.get("period"), p.get("billing")
+        once = any(str(term).strip().lower() in ("one-time", "one_time", "once")
+                   for term in (period, billing, p.get("price_kind")))
+        if once:
+            if p.get("currency") != "USD":
+                continue
+            period, billing = "one-time", "one_time"
         out.append({
             "plan": p.get("plan"),
             "price_usd": round(float(price), 2),
-            "billing": p.get("billing") or "monthly",
-            "period": p.get("period"),
+            "billing": billing or ("annual" if period == "year" else "monthly"),
+            "period": period,
             "evidence": (p.get("evidence") or "")[:240],
         })
     return out
@@ -203,7 +211,7 @@ SCHEMAS = [
         "name": "stack_cost",
         "description": ("Total cost of a set of tools. Each tool reports its cheapest monthly paid plan; where a tool "
                         "publishes only an annual price, the response carries the annual total as printed and never a "
-                        "monthly equivalent. Monthly and annual totals come back in separate fields."),
+                        "monthly equivalent. One-time USD licenses without a subscription are reported separately."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -264,15 +272,25 @@ def call(name: str, args: dict) -> dict:
                 monthly_only.append(m["per_month"])
                 continue
             a = _cheapest_annual(d)
-            (items.append(a) if a else missing.append(d))
+            if a:
+                items.append(a)
+                continue
+            once = min((p for p in _plans_for(d) if p["billing"] == "one_time" and p["price_usd"] > 0),
+                       key=lambda p: p["price_usd"], default=None)
+            if once:
+                items.append(dict(domain=d, plan=once["plan"], billing="one_time", one_time=once["price_usd"]))
+            else:
+                missing.append(d)
         monthly = round(sum(monthly_only), 2)
         annual = round(sum(i["annual_total"] for i in items if i.get("billing") == "annual"), 2)
         # note is always present and never empty, so callers never have to guess.
         return {"monthly_usd": monthly,
                 "annual_usd_published": annual,
+                "one_time_usd": round(sum(i.get("one_time", 0) for i in items), 2),
                 "note": ("Monthly prices are summed as published. Annual prices are the total the page "
-                         "prints, not a monthly equivalent; we never divide a yearly price by twelve."),
-                "billing_fields": {"monthly_usd": "monthly", "annual_usd_published": "annual_total_as_printed"},
+                         "prints, not a monthly equivalent; one-time prices are separate and never recur."),
+                "billing_fields": {"monthly_usd": "monthly", "one_time_usd": "one_time",
+                                   "annual_usd_published": "annual_total_as_printed"},
                 "tools": items, "no_price_on_record": missing}
 
     raise ValueError(f"unknown tool: {name}")

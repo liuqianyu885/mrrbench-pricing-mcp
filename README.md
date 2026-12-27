@@ -39,7 +39,7 @@ curl -s https://mrrbench.com/mcp -H 'Content-Type: application/json' \
 | `search_tools` | "Is there a tool for X?" | substring match on name/domain/category, ≥2 chars, ≤20 rows |
 | `get_pricing` | "What does X charge?" | every tier with the **verbatim pricing-page text** and the date it was checked |
 | `price_changes` | "Did X raise its price?" | admitted live monthly USD changes from a pinned formal build export; no legacy/sample fallback |
-| `stack_cost` | "What would these cost together?" | cheapest monthly plan per tool; annual reported as the printed total, never ÷12 |
+| `stack_cost` | "What would these cost together?" | cheapest monthly plan per tool; otherwise the printed annual total, never ÷12; one-time USD licenses are separate (`one_time_usd`) |
 
 Design rules the code enforces, not just documents:
 
